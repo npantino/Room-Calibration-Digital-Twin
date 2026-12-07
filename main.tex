@@ -1,6 +1,7 @@
 \documentclass{article}
 \usepackage{graphicx} % Required for inserting images
 \usepackage{hyperref}
+\usepackage{booktabs}
 
 \title{Real-World Calibration of an Indoor Room in Sionna Digital Twin}
 \author{Nicholas Pantino, William Howie}
@@ -14,20 +15,93 @@ GitHub Repository: \url{https://github.com/npantino/Room-Calibration-Digital-Twi
 \\ Progress Document:  \url{https://docs.google.com/document/d/1BnuT6UNVtiWbS0FAM7L_DQN5e_QHuSAwWEyx2WYIqnI/edit?usp=sharing}
 
 \section{Motivation, Background and Context}
-A digital twin is a method that uses real-time data from a physical location or system to create a virtual representation that reflects changes in its real counterpart [1]. The term was invented by NASA's John Vickers in 2010, although the concept came from Michael Grieves back in 2002. The market for digital twins is growing rapidly, with spending projected to grow from 24.5 billion USD in 2025 to 259.3 billion USD by 2032 [2]. Digital twins are gaining traction particularly in industries such as manufacturing, healthcare, and smart cities to name a few. 
+A digital twin is a method that uses real-time data from a physical location or system to create a virtual representation that reflects changes in its real counterpart [1]. The term was invented by NASA's John Vickers in 2010, although the concept came from Michael Grieves back in 2002. The market for digital twins is growing rapidly, with spending projected to grow from 24.5 billion USD in 2025 to 259.3 billion USD by 2032 [2]. Digital twins are gaining traction particularly in industries such as manufacturing, healthcare, and smart cities to name a few.
 \\ \indent While simulations can help predict future outcomes, the data they use is fixed, and may differ from what is actually present in the real world. Digital twins solve this issue by gathering data in real time so the virtual environment is always accurate to reality, while being able to send data back as well. Digital twins come in many different types, from component twins that reflect individual components to process twins that span across multiple systems such as a solar farm or automotive plant. Typical applications that could be optimized by digital twins include research and development of new products, manufacturing operations, structural analysis, and urban planning. For instance, a digital twin of the power grid in a smart city would help not just with monitoring, but testing power allocation scenarios, such as a data center taking up more power than allotted for.
-\\ \indent One example of a digital twin is Wi-Fi signal strength in an indoor room. Since blindspots are not optimal, accurate measurements of signal strength indoors are essential to know how much power a router needs to output. The typical way to do this is to measure the received signal strength indicator (RSSI) physically at various test points indoors. However, a more efficient way would be to create a digital twin of the indoor space that measures RSSI throughout the entire room. This way, the signal strength at any location could be estimated instead of having to measure it physically. A digital twin would also make the testing of new materials effects on signal strength faster through simulation. [4] recently proposed a digital twin solution by recreating the environment with data from a LiDAR scan, and uses raytracing for accurate electromagnetic modeling of an indoor space. However, no ML techniques were used in estimating signal strength.
+\\ \indent One example of a digital twin is Wi-Fi signal strength in an indoor room. Since blindspots are not optimal, accurate measurements of signal strength indoors are essential to know how much power a router needs to output. The typical way to do this is to measure the received signal strength indicator (RSSI) physically at various test points indoors. However, a more efficient way would be to create a digital twin of the indoor space that measures RSSI throughout the entire room. This way, the signal strength at any location could be estimated instead of having to measure it physically. A digital twin would also make testing the effects of new materials on signal strength faster through simulation. [4] recently proposed a digital twin solution by recreating the environment with data from a LiDAR scan, and uses raytracing for accurate electromagnetic modeling of an indoor space. However, no ML techniques were used in estimating signal strength.
+\\ \indent Other work points to how this gap can be closed. Sionna RT is a differentiable ray tracer, so gradients of simulated channels can be computed with respect to material properties and other scene parameters [5], [6]. Hoydis et al. used this to calibrate material properties by gradient descent against real indoor channel measurements [7]. Indoor ray-tracing calibration from a few pilot measurements has long been shown to improve prediction at positions not used for calibration [9], and Sionna RT has recently been calibrated against indoor RSS measurements for localization [8]. However, material calibration alone cannot remove all errors between ray tracing and measurement [11], which motivates adding a learned correction on top of the physics, as neural networks have been used to predict Wi-Fi signal strength across a space from a set of measured points [10].
+
 \section{Problem Definition}
-The goal of this project is to create a digital twin of a indoor room/space that can estimate Wi-Fi signal strength and match the RF properties of materials in the real world. First, calibration will occur with RSSI measurements made in the real world at various training points (at least 20 for good coverage). Next, the digital twin should be able to estimate the signal strength at test points that differ from the training points. This estimate can be measured with the root mean squared error (RMSE) between simulated and measured RSSI in the real world. Testing will occur separately for 2.4 GHz and 5 GHz. The digital twin should also provide a 3D scene that is accurate to the real indoor space, with doors, windows, and large furniture included.
-\\ \begin{figure}
+The goal of this project is to create a digital twin of an indoor room/space that can estimate Wi-Fi signal strength and match the RF properties of materials in the real world. First, calibration will occur with RSSI measurements made in the real world at various training points (at least 20 for good coverage). Next, the digital twin should be able to estimate the signal strength at test points that differ from the training points. This estimate can be measured with the root mean squared error (RMSE) and mean absolute error (MAE) between simulated and measured RSSI in the real world. Testing will occur separately for 2.4 GHz and 5 GHz. The digital twin should also provide a 3D scene that is accurate to the real indoor space, with drywall partitions, doors, windows, and large furniture included.
+
+\begin{figure}[h]
     \centering
     \includegraphics[width=\linewidth]{problem_figure.png}
-    \caption{Room Calibration}
-    \label{fig:placeholder}
+    \caption{Room Calibration of Sionna Digital Twin}
+    \label{fig:problem}
 \end{figure}
+
 \section{Outline of Solution}
+The solution is a six-stage pipeline: build the scene, collect measurements, calibrate the transmitter and receiver, fit the materials, and validate on held-out points.
+
+\paragraph{1. Scene construction.}
+The room (or hallway) will be measured with a laser distance meter and modeled in Blender as a geometrically accurate 3D mesh, including walls, drywall partitions, floor, ceiling, doors, windows, and major furnishings (desks, shelves, cabinets). Each object will be assigned a material class (e.g., drywall, concrete, glass, wood, metal) and exported to the Mitsuba XML format that Sionna RT loads [3]. Initial material parameters (relative permittivity $\varepsilon_r$ and conductivity $\sigma$) will come from Sionna's built-in material presets, which follow ITU-R P.2040 [12].
+
+\paragraph{2. Measurement campaign.}
+The router position, height, and orientation will be recorded. RSSI will be logged on a dense grid of at least 20 training points (more if feasible) spread across every region of the space, plus a separate set of held-out test points that are never used for fitting (e.g., 24 training and 8 test points as in Fig.~\ref{fig:problem}). Measurements will be taken at a fixed receiver height for both 2.4 GHz and 5 GHz. Where the hardware allows, channel state information (CSI) will also be recorded at the same points. At each point, multiple samples will be averaged over a fixed time window to reduce small-scale fading and measurement noise. Points will be stored with their coordinates in the same frame as the 3D scene. A few points with a clear line of sight (LOS) to the router will be marked as reference points.
+
+\paragraph{3. Transmitter and receiver calibration.}
+Before fitting materials, the unknown transmit power and receiver RSSI offset will be calibrated using the LOS reference points. At these points the direct path dominates and depends little on materials, so the difference between measured RSSI and the simulated LOS path gain gives a per-band power offset $\Delta P$. This offset combines router transmit power, antenna gains, and receiver hardware bias, and it is held fixed during material fitting. Fitting it first keeps hardware bias from being absorbed into unrealistic material values, following the approach of calibrating transmitter/receiver uncertainty separately from the building model [8].
+
+\paragraph{4. Material fitting with gradient-based learning.}
+For each training point, Sionna RT computes the propagation paths between the transmitter and receiver, and the simulated received power is obtained from the path gains plus the calibrated power. Material fitting is posed as an optimization problem:
+\begin{equation}
+\min_{\theta} \; \frac{1}{N}\sum_{i=1}^{N}\left(P^{\mathrm{sim}}_i(\theta;\Delta P) - P^{\mathrm{meas}}_i\right)^2,
+\end{equation}
+where $\theta$ contains the relative permittivity $\varepsilon_r$ and conductivity $\sigma$ of each material class (wall, door, window, furniture), and optionally a scattering coefficient. Because Sionna RT is differentiable [5], [6], gradients of the loss with respect to $\theta$ can be computed directly and $\theta$ updated iteratively by gradient descent (e.g., Adam), as in [7]. Parameters will be constrained to physically plausible ranges. A final joint fine-tuning step may let $\Delta P$ adjust slightly together with $\theta$.
+
+\paragraph{5. Spatial learning.}
+Because material calibration alone may leave residual error [11], a neural network in PyTorch will be trained to predict signal strength at unmeasured locations, building on neural radio-map construction from measured points [10]. Its inputs will be position features (coordinates, distance to the transmitter, number of walls crossed) together with the calibrated Sionna prediction, and it will learn a correction to the simulated RSSI for effects the ray tracer does not model, such as small objects and people. This hybrid model will be compared with the physics-only calibrated twin.
+
+\paragraph{6. Validation.}
+The calibrated twin will predict RSSI at the held-out test points, and RMSE and MAE will be reported separately for each band. Results will be compared against two baselines: the uncalibrated Sionna scene with default ITU materials, and a log-distance path-loss model fitted to the same training points. Finally, a dense radio map of the space will be generated to visualize coverage and dead zones.
+
 \section{Deliverables and Success Criteria}
+\subsection*{Deliverables}
+\begin{enumerate}
+    \item A 3D model of the room (Blender file and Sionna-ready XML) with doors, windows, and large furniture.
+    \item A measurement dataset of RSSI (and CSI where available) at training, test, and LOS reference points for both bands, with coordinates and collection procedure documented.
+    \item A calibration codebase in the GitHub repository that loads the scene, calibrates transmit power and receiver offset, runs the material optimization, and outputs the calibrated parameters.
+    \item A trained spatial-learning model that predicts RSSI at unmeasured locations.
+    \item Radio maps of the room at 2.4 GHz and 5 GHz before and after calibration.
+    \item A final report and presentation summarizing methods, results, and limitations.
+\end{enumerate}
+
+\subsection*{Success Criteria}
+\begin{table}[h]
+\centering
+\begin{tabular}{@{}ll@{}}
+\toprule
+\textbf{Criterion} & \textbf{Target} \\ \midrule
+Measurement coverage & $\geq 20$ spatial locations, plus held-out test points \\
+Error reporting & RMSE and MAE, separately at 2.4 and 5 GHz \\
+Held-out RSSI RMSE (stretch) & $\leq 4$ dB \\
+Improvement over default materials (stretch) & $\geq 40\%$ lower RMSE \\
+Comparison to log-distance baseline & Lower RMSE than baseline \\
+Learned material parameters & Within physically plausible ranges \\
+Scene geometry accuracy & Major dimensions within $\pm 5$ cm \\ \bottomrule
+\end{tabular}
+\caption{Proposed success criteria}
+\end{table}
+
 \section{Project Plan}
+\begin{table}[h]
+\centering
+\begin{tabular}{@{}lll@{}}
+\toprule
+\textbf{Weeks} & \textbf{Task} & \textbf{Milestone} \\ \midrule
+1--2   & Literature review; Sionna RT setup and tutorials & Working Sionna environment \\
+3--4   & Room measurement; Blender model; export to Sionna & 3D scene loads in Sionna \\
+5--6   & RSSI/CSI measurement campaign (both bands) & Training/test dataset \\
+7--8   & Baselines; Tx power and Rx offset calibration & Baseline RMSE reported \\
+9--10  & Material fitting; spatial neural network & Calibrated RMSE/MAE reported \\
+11     & Validation on test points; radio maps; ablations & Final results \\
+12     & Final report and presentation & Submission \\ \bottomrule
+\end{tabular}
+\caption{Project timeline}
+\end{table}
+
+Work will be split so that one team member leads scene construction and measurement while the other leads the simulation and calibration code, with both contributing to validation and the final report. Progress will be tracked in the progress document and GitHub repository linked above.
+
 \section{Resources}
 \begin{enumerate}
     \item Hardware
@@ -49,9 +123,18 @@ The goal of this project is to create a digital twin of a indoor room/space that
         \item Indoor room with enough space and furniture
     \end{enumerate}
 \end{enumerate}
+
 \section{References}
 {[1]}. Armstrong, Maggie Mae, et al. "What Is a Digital Twin?" IBM Think, IBM, 7 Aug. 2026, \url{www.ibm.com/think/topics/digital-twin}
 \\ {[2]}. "Digital Twin Market Size, Share \& Industry Analysis, By Type (Parts Twin, Product Twin, Process Twin, and System Twin), By Application (Predictive Maintenance, Business Optimization, Product Design \& Development, and Others), By Enterprise Type (Large Enterprises and SMEs), By End-user (Aerospace \& Defense, Automotive \& Transportation, Manufacturing, Healthcare, Retail, Energy \& Utilities, Real Estate, IT and Telecom, and Others), and Regional Forecast, 2026 - 2034." Fortune Business Insights, 16 Nov. 2026, \url{www.fortunebusinessinsights.com/digital-twin-market-106246}.
 \\ {[3]} "Introduction to Sionna RT." Sionna Documentation, version 2.2.1, NVIDIA, \url{nvlabs.github.io/sionna/rt/tutorials/Introduction.html}.
-\\ {[4]} M. Wang, H. Wang, H. Dong, and A. El Saddik, "3D Wi-Fi Signal Measurement in Realistic Digital Twin Testbed Environments Using Ray Tracing," IEEE Trans. Instrum. Meas., Feb. 2026, doi: 10.1109/TIM.2026.3660422. 
+\\ {[4]} M. Wang, H. Wang, H. Dong, and A. El Saddik, "3D Wi-Fi Signal Measurement in Realistic Digital Twin Testbed Environments Using Ray Tracing," IEEE Trans. Instrum. Meas., Feb. 2026, doi: 10.1109/TIM.2026.3660422.
+\\ {[5]} J. Hoydis, F. A\"{i}t Aoudia, S. Cammerer, M. Nimier-David, N. Binder, G. Marcus, and A. Keller, "Sionna RT: Differentiable Ray Tracing for Radio Propagation Modeling," arXiv:2303.11103, Mar. 2023, \url{https://arxiv.org/abs/2303.11103}.
+\\ {[6]} F. A\"{i}t Aoudia, J. Hoydis, M. Nimier-David, B. Nicolet, S. Cammerer, and A. Keller, "Sionna RT: Technical Report," arXiv:2504.21719, 2025, \url{https://arxiv.org/abs/2504.21719}.
+\\ {[7]} J. Hoydis, F. A\"{i}t Aoudia, S. Cammerer, F. Euchner, M. Nimier-David, S. ten Brink, and A. Keller, "Learning Radio Environments by Differentiable Ray Tracing," IEEE Trans. Mach. Learn. Commun. Netw., vol. 2, pp. 1527--1539, 2024, doi: 10.1109/TMLCN.2024.3474639.
+\\ {[8]} J. Og, N. Sun, I. Nikolaidis, and O. Ardakanian, "Ray-Traced Augmentation for Signal Strength Based Localization," arXiv:2608.23901, Aug. 2026, \url{https://arxiv.org/abs/2608.23901}.
+\\ {[9]} J. Jemai and T. K\"{u}rner, "Towards a Performance Boundary in Calibrating Indoor Ray Tracing Models," EURASIP J. Wireless Commun. Netw., vol. 2009, Art. no. 532474, 2009, doi: 10.1155/2009/532474.
+\\ {[10]} C. Zhou and A. Wieser, "Application of Backpropagation Neural Networks to Both Stages of Fingerprinting Based WIPS," arXiv:1703.06912, 2017, \url{https://arxiv.org/abs/1703.06912}.
+\\ {[11]} M. Ying, G. Qian, X. Wang, X. Liu, I. S. Gupte, P. Ma, D. Shakya, and T. S. Rappaport, "SPARC: Sparse Path-Aware Residual Calibrator for Wireless Ray Tracing at Upper Mid-Band," arXiv:2609.06077, Sep. 2026, \url{https://arxiv.org/abs/2609.06077}.
+\\ {[12]} ITU-R, "Effects of building materials and structures on radiowave propagation above about 100 MHz," Recommendation ITU-R P.2040, International Telecommunication Union.
 \end{document}
